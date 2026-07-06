@@ -1,234 +1,117 @@
+"""Visualisation: waterfall, time-q contour and cake plots.
+
+Every plotting method returns its Matplotlib ``Figure`` so callers can further
+customise, embed or save it. Saving and showing are optional side effects.
 """
-Plotting utilities for GIWAXS pipeline
 
-TODO:
-- Potentially return the fig for futher customization
-"""
+from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from .core import GIWAXSPipeline
-
-import numpy as np
 from pathlib import Path
+
 import matplotlib.pyplot as plt
+import numpy as np
 from matplotlib.colors import LogNorm
-from scipy.signal import find_peaks
+
+from .logging_utils import get_logger
+
+logger = get_logger(__name__)
+
+
+def _finish(fig, save_path: Path | None, show: bool, dpi: int = 150):
+    """Shared save/show/close logic for the plotting methods."""
+    if save_path is not None:
+        fig.savefig(save_path, dpi=dpi, bbox_inches="tight")
+        logger.info("Saved figure: %s", save_path)
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+    return fig
 
 
 class PlottingMixin:
-    def plot_waterfall(self, offset=100, labels=False, which=slice(0, None, 1), exclude_times=None, show=False, save_path=None):
-        """Waterfall plot of multiple patterns
-        
-        Args:
-            offset: Vertical offset between curves
-            labels: Whether to show labels for each curve
-            which: Slice to select which patterns to plot
-            exclude_times: Times to exclude from plotting
-            show: If True, display plot with plt.show()
-            save_path: Path to save the plot. If None, uses default path
-        """
-        plt.figure(figsize=(8, 6))
-        cmap = plt.get_cmap('viridis')
-        
-        rel_times = np.array(self.qItime1d['times'][which])
-        q_data = np.array(self.qItime1d['q'][which])
-        I_data = np.array(self.qItime1d['I'][which])
-        
-        # Find indices to exclude
+    """Plotting methods for :class:`GIWAXSPipeline`."""
+
+    def plot_waterfall(self, offset: float = 100, labels: bool = False,
+                       which: slice = slice(0, None, 1), exclude_times=None,
+                       show: bool = False, save_path: Path | None = None):
+        """Stacked (waterfall) plot of 1D patterns coloured by time."""
+        fig, ax = plt.subplots(figsize=(8, 6))
+        cmap = plt.get_cmap("viridis")
+
+        rel_times = np.array(self.qItime1d["times"][which], dtype=object)
+        q_data = list(self.qItime1d["q"][which])
+        I_data = list(self.qItime1d["I"][which])
+
         if exclude_times is not None:
-            exclude_times = np.array(exclude_times) if not isinstance(exclude_times, np.ndarray) else exclude_times
-            # Create mask for times NOT in exclude_times
-            mask = np.array([t not in exclude_times for t in rel_times])
-            rel_times = rel_times[mask]
-            q_data = q_data[mask]
-            I_data = I_data[mask]
-        
+            exclude = set(exclude_times)
+            keep = [t not in exclude for t in rel_times]
+            rel_times = rel_times[keep]
+            q_data = [q for q, k in zip(q_data, keep) if k]
+            I_data = [I for I, k in zip(I_data, keep) if k]
+
+        n = max(len(q_data), 1)
         for i, (q, I) in enumerate(zip(q_data, I_data)):
-            color = cmap(i / len(q_data))
-            if labels:
-                plt.plot(q, I + offset * i, lw=1.2, color=color, label=f"Time {rel_times[i].strftime('%Y-%m-%d %H:%M:%S')} s")
-            else:
-                plt.plot(q, I + offset * i, lw=1.2, color=color)
-        
-        plt.xlabel(self.unit_label, fontsize=12)
-        plt.ylabel('Intensity (a.u., offset)', fontsize=12)
-        plt.title('Waterfall Plot', fontsize=12)
-        plt.tight_layout()
-        
-        if save_path is not None:
-            plt.savefig(save_path, dpi=150, bbox_inches='tight')
-            print(f"Saved: {save_path}")
-        
-        if show:
-            plt.show()
-        else:
-            plt.close()
+            color = cmap(i / n)
+            label = None
+            if labels and rel_times[i] is not None:
+                label = f"{rel_times[i].strftime('%Y-%m-%d %H:%M:%S')}"
+            ax.plot(q, np.asarray(I) + offset * i, lw=1.2, color=color, label=label)
 
+        if labels:
+            ax.legend(fontsize=7, ncol=2)
+        ax.set_xlabel(self.unit_label, fontsize=12)
+        ax.set_ylabel("Intensity (a.u., offset)", fontsize=12)
+        ax.set_title(f"Waterfall - {self.sample_name}", fontsize=12)
+        fig.tight_layout()
+        return _finish(fig, save_path, show)
 
-    def plot_time_q_contour(self, show=False, save_path=None):
-        """Plot 2D contour map of intensity evolution: time vs q
-        
-        Args:
-            show: If True, display plot with plt.show()
-            save_path: Path to save the plot. If None, uses default path
-        """
-        q_profiles = self.qItime1d.get('q', [])
-        I_profiles = self.qItime1d.get('I', [])
-        timestamps = self.qItime1d.get('times', [])
-        if not q_profiles or not I_profiles:
-            print("No data to plot")
-            return
-        
-        # Check if we have enough data points for contour plot (need at least 2)
+    def plot_time_q_contour(self, show: bool = False, save_path: Path | None = None):
+        """2D contour map of intensity evolution (q vs elapsed time, log colour)."""
+        q_profiles = self.qItime1d.get("q", [])
+        I_profiles = self.qItime1d.get("I", [])
+        timestamps = self.qItime1d.get("times", [])
         if len(q_profiles) < 2:
-            print(f"\n{'='*60}")
-            print(f"SKIPPING TIME-Q CONTOUR PLOT")
-            print(f"{'='*60}")
-            print(f"Need at least 2 data files for contour plot, but only have {len(q_profiles)}")
-            print("Process more files to generate time-q contour visualization\n")
-            return
-        
-        print(f"\n{'='*60}")
-        print(f"GENERATING TIME-Q CONTOUR PLOT")
-        print(f"{'='*60}\n")
-        
-        # Extract time points
-        time_points = []
-        for timestamp in timestamps:
-            if timestamp:
-                time_delta = (timestamp - timestamps[0]).total_seconds()
-                time_points.append(time_delta)
-            else:
-                time_points.append(None)
-        
-        time_points = np.array(time_points)
-        
-        # Use first q array as reference (all should be the same from integration)
-        q = q_profiles[0]
-        
-        # Stack intensity profiles into 2D array: (time, q)
-        I_2d = np.array(I_profiles)
-        
-        # Replace zeros and negatives with small positive value for log scale
-        I_2d_log = I_2d.copy()
-        I_2d_log[I_2d_log <= 0] = I_2d[I_2d > 0].min() if np.any(I_2d > 0) else 1e-10
-        
-        # Create figure
-        fig, ax = plt.subplots(figsize=(12, 8))
-        
-        # Create contour plot with log scale
-        Q, T = np.meshgrid(q, time_points)        
-        
-        # Determine vmin and vmax for log scale
-        vmin = I_2d_log[I_2d_log > 0].min()
-        vmax = I_2d_log.max()
-        
-        # Create filled contour plot
-        levels = np.logspace(np.log10(vmin), np.log10(vmax), 100)
-        contour = ax.contourf(Q, T, I_2d_log, levels=levels, 
-                             norm=LogNorm(vmin=vmin, vmax=vmax),
-                             cmap='viridis')
-        
-        # Add colorbar
-        cbar = plt.colorbar(contour, ax=ax, label='Intensity (a.u.)', pad=0.02)
-        cbar.ax.tick_params(labelsize=10)
-        
-        # Labels and title
-        ax.set_xlabel(self.unit_label, fontsize=14, fontweight='bold')
-        ax.set_ylabel('Time (s)', fontsize=14, fontweight='bold')
-        ax.set_title('Intensity Evolution: Time vs Q', fontsize=16, fontweight='bold', pad=20)
-        
-        # Grid
-        #ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5)
-        
-        # Format
-        ax.tick_params(labelsize=11)
-        
-        plt.tight_layout()
-        
-        # Save
-        if save_path is not None:
-            plt.savefig(save_path, dpi=200, bbox_inches='tight')
-            print(f"Saved time-q contour plot: {save_path}")
-        
-        if show:
-            plt.show()
-        else:
-            plt.close()
-        
-        # # Also create a version with contour lines
-        # fig, ax = plt.subplots(figsize=(12, 8))
-        
-        # # Filled contours
-        # contourf = ax.contourf(Q, T, I_2d_log, levels=levels,
-        #                       norm=LogNorm(vmin=vmin, vmax=vmax),
-        #                       cmap='viridis', alpha=0.9)
-        
-        # # Overlay contour lines
-        # contour_lines = ax.contour(Q, T, I_2d_log, levels=10,
-        #                            colors='white', linewidths=0.5, alpha=0.4)
-        
-        # # Colorbar
-        # cbar = plt.colorbar(contourf, ax=ax, label='Intensity (a.u.)', pad=0.02)
-        # cbar.ax.tick_params(labelsize=10)
-        
-        # # Labels
-        # ax.set_xlabel(self.unit_label, fontsize=14, fontweight='bold')
-        # ax.set_ylabel('Time (s)', fontsize=14, fontweight='bold')
-        # ax.set_title('Intensity Evolution: Time vs Q (with contour lines)', 
-        #             fontsize=16, fontweight='bold', pad=20)
-        
-        # #ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5)
-        # ax.tick_params(labelsize=11)
-        
-        # plt.tight_layout()
-        
-        # if save_path is not None:
-        #     # Append '_lines' suffix before extension
-        #     save_path_obj = Path(save_path)
-        #     output_file_lines = save_path_obj.parent / f"{save_path_obj.stem}_lines{save_path_obj.suffix}"
-        #     plt.savefig(output_file_lines, dpi=200, bbox_inches='tight')
-        #     print(f"Saved time-q contour plot (with lines): {output_file_lines}")
-        
-        # if show:
-        #     plt.show()
-        # else:
-        #     plt.close()
+            logger.warning("Need >= 2 profiles for a contour plot; have %d.",
+                          len(q_profiles))
+            return None
 
-    def plot_cake(self, I_2d, q_axis, chi_axis, show=False, save_path=None):
-        """Plot 2D cake (azimuthal integration) visualization
-        
-        Args:
-            I_2d: 2D intensity array
-            q_axis: Q-axis values
-            chi_axis: Chi (azimuthal angle) values
-            show: If True, display plot with plt.show()
-            save_path: Path to save the plot. If None, uses default path
-        """
+        t0 = timestamps[0]
+        time_points = np.array([
+            (t - t0).total_seconds() if t else np.nan for t in timestamps
+        ])
+
+        q = q_profiles[0]
+        I_2d = np.array(I_profiles)
+        positive = I_2d[I_2d > 0]
+        floor = positive.min() if positive.size else 1e-10
+        I_2d_log = np.where(I_2d <= 0, floor, I_2d)
+        vmin, vmax = I_2d_log.min(), I_2d_log.max()
+
+        fig, ax = plt.subplots(figsize=(12, 8))
+        Q, T = np.meshgrid(q, time_points)
+        levels = np.logspace(np.log10(vmin), np.log10(vmax), 100)
+        contour = ax.contourf(Q, T, I_2d_log, levels=levels,
+                              norm=LogNorm(vmin=vmin, vmax=vmax), cmap="viridis")
+        fig.colorbar(contour, ax=ax, label="Intensity (a.u.)", pad=0.02)
+        ax.set_xlabel(self.unit_label, fontsize=14)
+        ax.set_ylabel("Time (s)", fontsize=14)
+        ax.set_title(f"Intensity evolution: time vs q - {self.sample_name}", fontsize=15)
+        fig.tight_layout()
+        return _finish(fig, save_path, show, dpi=200)
+
+    def plot_cake(self, I_2d, q_axis, chi_axis, show: bool = False,
+                  save_path: Path | None = None):
+        """2D "cake" plot of an azimuthal integration (q vs chi)."""
         fig, ax = plt.subplots(figsize=(10, 8))
-            
-        # Use pcolormesh for 2D plot
-        # Note: I_2d shape is typically (npt_azim, npt_rad)
-        # We need to handle potential zeros/negatives for log scale if desired, 
-        # but linear scale is often safer for raw visualization first.
-        # Let's use linear scale with robust limits.
-        vmin = np.percentile(I_2d[I_2d > 0], 5) if np.any(I_2d > 0) else 0
+        positive = I_2d[I_2d > 0]
+        vmin = np.percentile(positive, 5) if positive.size else 0
         vmax = np.percentile(I_2d, 99)
-        
-        im = ax.pcolormesh(q_axis, chi_axis, I_2d, cmap='viridis', shading='auto', 
-                            vmin=vmin, vmax=vmax)
-        plt.colorbar(im, ax=ax, label='Intensity')
+        im = ax.pcolormesh(q_axis, chi_axis, I_2d, cmap="viridis",
+                           shading="auto", vmin=vmin, vmax=vmax)
+        fig.colorbar(im, ax=ax, label="Intensity")
         ax.set_xlabel(self.unit_label)
-        ax.set_ylabel('Chi (degrees)')
-        ax.set_title('2D Integration (Cake)')
-        
-        if save_path is not None:
-            plt.savefig(save_path, dpi=150, bbox_inches='tight')
-            print(f"Saved cake plot: {save_path}")
-        
-        if show:
-            plt.show()
-        else:
-            plt.close()
+        ax.set_ylabel("χ (degrees)")
+        ax.set_title(f"2D integration (cake) - {self.sample_name}")
+        fig.tight_layout()
+        return _finish(fig, save_path, show)

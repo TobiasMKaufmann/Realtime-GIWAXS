@@ -1,201 +1,135 @@
-from typing import TYPE_CHECKING
+"""Azimuthal integration (2D -> 1D and cake), normalisation and baseline."""
 
-if TYPE_CHECKING:
-    from .core import GIWAXSPipeline
-
-from .data_models import DataFile
+from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
+
 import numpy as np
-import fabio
-import re
 from scipy import sparse
 from scipy.sparse.linalg import spsolve
 
+from . import readers
+from .data_models import DataFile
+from .logging_utils import get_logger
+
+logger = get_logger(__name__)
+
+
 class ProcessingMixin:
-    def extract_metadata(self, cbf_file):
-        """Extract metadata from CBF file
-        
-        Args:
-            cbf_file: Path to CBF file
-            
-        Returns:
-            Dictionary with timestamp, exposure, flux, polarization
+    """Integration and processing methods for :class:`GIWAXSPipeline`."""
+
+    def extract_metadata(self, image_file: Path) -> dict:
+        """Extract acquisition metadata for ``image_file`` using the config."""
+        return readers.extract_metadata(image_file, self.config, self.flux_data)
+
+    def integrate_2d_to_1d(self, image_files, key: str = "integrated_1d") -> None:
+        """Integrate a batch of 2D images to normalised 1D profiles.
+
+        Results are appended to the named data directory (sorted by time) and
+        cached in ``self.qItime1d``.
         """
-        try:
-            img = fabio.open(cbf_file)
-            header = img.header.get('_array_data.header_contents', '')
-            
-            # Extract metadata using regex
-            timestamp_match = re.search(r'# (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+)', header)
-            exposure_match = re.search(r'# Exposure_time ([\d.]+) s', header)
-            polarization_match = re.search(r'# Polarization ([\d.]+)', header)
-            
-            timestamp = datetime.fromisoformat(timestamp_match.group(1)) if timestamp_match else None
-            exposure = float(exposure_match.group(1)) if exposure_match else 1.0
-            polarization = float(polarization_match.group(1)) if polarization_match else 0.99
-
-            flux = self.flux_data.get(cbf_file.name, None)
-            
-            # If flux is zero, set to 1 and print warning
-            if flux is None or flux == 0.0:
-                print(f"  ⚠ Flux is zero for {cbf_file.name}, using flux=1.0 for normalization")
-                flux = 1.0
-            
-            return {
-                'timestamp': timestamp,
-                'exposure': exposure,
-                'flux': flux,
-                'polarization': polarization,
-                'file': cbf_file
-            }
-        except Exception as e:
-            print(f"  ⚠ Error extracting metadata from {cbf_file.name}: {e}")
-            return {
-                'timestamp': None,
-                'exposure': 1.0,
-                'flux': 1.0,
-                'polarization': 0.99,
-                'file': cbf_file
-            }
-    
-    def integrate_2d_to_1d(self, cbf_files):
-        """Convert 2D images to 1D profiles with metadata extraction and normalization"""
-        print(f"\n{'='*60}")
-        print(f"INTEGRATING 2D → 1D")
-        print(f"{'='*60}\n")
-        
-        if self.ai is None:
-            print("ERROR: No calibration loaded")
-            return [], [], []
-        
-        # Extract metadata from all files
-        print("Extracting metadata from files...")
-        metadata_list = [self.extract_metadata(cbf_file) for cbf_file in cbf_files]
-        print(f"Extracted metadata for {len(metadata_list)} files")
-        
-        # Sort by timestamp
-        metadata_list.sort(key=lambda x: x['timestamp'] if x['timestamp'] else datetime.min)
-        print(f"Sorted {len(metadata_list)} files by timestamp\n")
-        
-        # q_profiles = []
-        # I_profiles = []
-        # metadata_sorted = []
-        datafiles = []
-        
-        for meta in metadata_list:
-            cbf_file = meta['file']
-            try:
-                print(f"Processing {cbf_file.name}...")
-                print(f"  Timestamp: {meta['timestamp']}")
-                print(f"  Exposure: {meta['exposure']} s, Flux: {meta['flux']}, Polarization: {meta['polarization']}")
-                
-                img = fabio.open(cbf_file)
-                data = img.data.astype(np.float32)
-                
-                result = self.ai.integrate1d(
-                    data,
-                    npt=self.n_points,
-                    unit=self.q_unit,
-                    mask=self.mask,
-                    polarization_factor=meta['polarization']
-                )
-                
-                q = result.radial
-                I = result.intensity
-                
-                normalization = meta['exposure'] * meta['flux']
-                print(f"  Normalization factor (exposure * flux): {normalization:.2f}")
-                I_normalized = I / normalization
-                                
-
-                # TODO: REMOVE                
-                # # Save 1D data with metadata
-                # output_file = self.output_dir / f"{cbf_file.stem}.dat"
-                # #f"{self.unit_label} I(a.u.)\n"
-                # header = (f"# Timestamp: {meta['timestamp']}\n"
-                #          f"# Exposure: {meta['exposure']} s\n"
-                #          f"# Flux: {meta['flux']}\n"
-                #          f"# Polarization: {meta['polarization']}\n"
-                #          f"# Normalization: {normalization}")
-                # print( f"  Saving integrated data to {output_file}")
-                # print(f"Header :\n{header}\n")
-                # np.savetxt(output_file, np.column_stack([q, I_normalized]),
-                #           header=header, fmt="%.20f")
-                
-                obj = DataFile(cbf_file, q, I_normalized, meta['timestamp'], meta['exposure'], meta['flux'], meta['polarization'])
-                
-                # q_profiles.append(q)
-                # I_profiles.append(I_normalized)
-                # metadata_sorted.append(meta)
-                datafiles.append(obj)
-                
-            except Exception as e:
-                print(f"  → Error: {e}")
-                continue
-
-        print(f"DAFBAUHFGVBAUHBFAUF, {datafiles}")
-        self.datadirectories["integrated_1d"].add_datafiles(datafiles)
-        self.datadirectories["integrated_1d"].sort_by_time()
-        self.qItime1d = self.datadirectories["integrated_1d"].as_arrays()
-
-        
-        # print(f"\nIntegrated {len(q_profiles)} files")
-        # return q_profiles, I_profiles, metadata_sorted
-
-    def integrate_2d(self, cbf_file):
-        """
-        Perform detailed anisotropy analysis on a specific frame:
-        1. 2D Integration (Cake plot)
-        2. Angle dependence (Chi vs Intensity at peak q)
-        3. Selective sector integration
-        """
-        print(f"\n{'='*60}")
-        print(f"ANALYZING ANISOTROPY: {cbf_file.name}")
-        print(f"{'='*60}\n")
-        
-        if self.ai is None:
-            print("ERROR: No calibration loaded")
+        if not image_files:
+            logger.info("No image files to integrate.")
+            return
+        if getattr(self, "ai", None) is None:
+            logger.error("No calibration loaded; cannot integrate.")
             return
 
-        # Load data
+        logger.info("Integrating %d images (2D -> 1D)...", len(image_files))
+        metadata_list = [self.extract_metadata(Path(f)) for f in image_files]
+        metadata_list.sort(key=lambda m: m["timestamp"] or datetime.min)
+
+        datafiles: list[DataFile] = []
+        for meta in metadata_list:
+            df = self._integrate_one(meta)
+            if df is not None:
+                datafiles.append(df)
+
+        if key not in self._datadirectories:
+            self.add_datadirectories(key)
+        self._datadirectories[key].add_datafiles(datafiles)
+        self._datadirectories[key].sort_by_time()
+        self.qItime1d = self._datadirectories[key].as_arrays()
+        logger.info("Integrated %d/%d images into '%s'.",
+                    len(datafiles), len(image_files), key)
+
+    def _integrate_one(self, meta: dict) -> DataFile | None:
+        """Integrate a single image given its metadata dict. Returns ``None`` on error."""
+        image_file = meta["file"]
         try:
-            img = fabio.open(cbf_file)
-            data = img.data.astype(np.float32)
-            meta = self.extract_metadata(cbf_file)
-            
-            # 1. Perform 2D Integration
-            print("1. Performing 2D Integration (Cake)...")
-            npt_rad = self.n_points
-            npt_azim = 360
-            
+            data = readers.read_image(image_file)
+            result = self.ai.integrate1d(
+                data,
+                npt=self.config.n_points,
+                unit=self.config.q_unit,
+                mask=self.mask,
+                polarization_factor=meta["polarization"],
+                method=self.config.integration_method,
+            )
+            q, intensity = result.radial, result.intensity
+
+            norm = 1.0
+            if self.config.normalize_by_exposure:
+                norm *= meta["exposure"]
+            if self.config.normalize_by_flux:
+                norm *= meta["flux"]
+            intensity = intensity / norm if norm else intensity
+
+            logger.debug("Integrated %s (norm=%.3g)", Path(image_file).name, norm)
+            return DataFile(
+                Path(image_file), q, intensity, meta["timestamp"],
+                meta["exposure"], meta["flux"], meta["polarization"],
+            )
+        except Exception as exc:  # noqa: BLE001 - skip a bad frame, keep going
+            logger.warning("Failed to integrate %s: %s", Path(image_file).name, exc)
+            return None
+
+    def integrate_2d(self, image_file: Path):
+        """2D "cake" integration (q vs azimuthal angle chi) for one image.
+
+        Returns ``(intensity, q, chi)`` or ``(None, None, None)`` on failure.
+        """
+        if getattr(self, "ai", None) is None:
+            logger.error("No calibration loaded; cannot integrate 2D.")
+            return None, None, None
+        try:
+            data = readers.read_image(image_file)
+            meta = self.extract_metadata(Path(image_file))
             res2d = self.ai.integrate2d(
                 data,
-                npt_rad=npt_rad,
-                npt_azim=npt_azim,
-                unit=self.q_unit,
+                npt_rad=self.config.n_points,
+                npt_azim=self.config.n_azim,
+                unit=self.config.q_unit,
                 mask=self.mask,
-                polarization_factor=meta['polarization'],
-                method='bbox'
+                polarization_factor=meta["polarization"],
+                method=self.config.integration_method,
             )
-            
             return res2d.intensity, res2d.radial, res2d.azimuthal
-            
-        except Exception as e:
-            print(f"Error in integrate_2d analysis: {e}")
-            import traceback
-            traceback.print_exc()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("2D integration failed for %s: %s",
+                          Path(image_file).name, exc)
             return None, None, None
-    
-    @staticmethod
-    def als(I, lam=1e5, p=0.001, niter=10):
+
+    def als(self, I, lam: float | None = None, p: float | None = None,
+            niter: int | None = None) -> np.ndarray:
+        """Asymmetric Least Squares baseline (Eilers & Boelens, 2005).
+
+        Defaults come from the active :class:`BeamlineConfig`.
+        """
+        lam = self.config.als_lam if lam is None else lam
+        p = self.config.als_p if p is None else p
+        niter = self.config.als_niter if niter is None else niter
+
+        I = np.asarray(I, dtype=float)
         L = len(I)
-        D = sparse.diags([1, -2, 1], [0, -1, -2], shape=(L, L-2))
+        D = sparse.diags([1.0, -2.0, 1.0], [0, -1, -2], shape=(L, L - 2)).tocsc()
+        DDT = lam * D.dot(D.T)
         w = np.ones(L)
-        for i in range(niter):
+        z = I
+        for _ in range(niter):
             W = sparse.diags(w, 0, shape=(L, L))
-            Z = W + lam * D.dot(D.T)
+            Z = (W + DDT).tocsc()
             z = spsolve(Z, w * I)
             w = p * (I > z) + (1 - p) * (I <= z)
-
         return z

@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "giwaxs-pipeline: A beamline-agnostic, real-time pipeline for time-resolved GIWAXS data"
+abstract: >-
+  A Python package that reduces time-resolved GIWAXS detector image series to
+  normalised 1D profiles, tracks diffraction peak evolution over time, and
+  supports real-time processing during acquisition. Beamline-specific behaviour
+  is isolated in a single configuration object.
+type: software
+authors:
+  - given-names: Tobias
+    family-names: Kaufmann
+    # orcid: "https://orcid.org/0000-0000-0000-0000"  # TODO
+version: 0.2.0
+date-released: 2026-06-14
+license: MIT
+repository-code: "https://github.com/TobiasMKaufmann/real-time-giwaxs"
+keywords:
+  - GIWAXS
+  - X-ray scattering
+  - synchrotron
+  - azimuthal integration
+  - in-situ

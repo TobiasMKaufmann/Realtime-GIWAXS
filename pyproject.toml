@@ -1,0 +1,72 @@
+[build-system]
+requires = ["setuptools>=64", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "giwaxs-pipeline"
+version = "0.2.0"
+description = "Beamline-agnostic, real-time pipeline for time-resolved GIWAXS data processing and analysis"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "Tobias Kaufmann" },
+]
+keywords = [
+    "GIWAXS", "WAXS", "SAXS", "synchrotron", "X-ray scattering",
+    "azimuthal integration", "pyFAI", "in-situ", "operando",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Topic :: Scientific/Engineering :: Visualization",
+]
+dependencies = [
+    "numpy>=1.23",
+    "scipy>=1.9",
+    "pandas>=1.5",
+    "matplotlib>=3.6",
+    "fabio>=0.12",
+    "pyFAI>=0.21",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+realtime = ["watchdog>=2.1"]
+test = ["pytest>=7.0", "pytest-cov>=4.0"]
+docs = ["mkdocs>=1.5", "mkdocs-material>=9.0", "mkdocstrings[python]>=0.24"]
+dev = [
+    "giwaxs-pipeline[realtime,test,docs]",
+    "ruff>=0.4",
+]
+
+[project.urls]
+Homepage = "https://github.com/TobiasMKaufmann/real-time-giwaxs"
+Repository = "https://github.com/TobiasMKaufmann/real-time-giwaxs"
+Issues = "https://github.com/TobiasMKaufmann/real-time-giwaxs/issues"
+
+[tool.setuptools]
+packages = ["giwaxs_pipeline"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+# Exploratory notebooks predate the packaged API and are not linted.
+extend-exclude = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = [
+    "E741",  # 'I' is the conventional symbol for diffracted intensity here
+    "B905",  # zip() strict= not required; paired arrays are equal length by construction
+]

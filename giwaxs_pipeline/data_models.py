@@ -1,78 +1,64 @@
-from typing import TYPE_CHECKING
+"""Core data structures for integrated GIWAXS data."""
 
-if TYPE_CHECKING:
-    from .core import GIWAXSPipeline
+from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import List, Optional
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
+
+from .logging_utils import get_logger
+
+logger = get_logger(__name__)
+
+
 @dataclass
 class DataFile:
+    """A single integrated 1D pattern plus its acquisition metadata."""
+
     filepath: Path
-    q: List[float]
-    I: List[float]
-    time: datetime
+    q: np.ndarray
+    I: np.ndarray
+    time: datetime | None
     exposure: float
     flux: float
     polarization: float
 
-class DataDiretory:
-    def __init__(self, datafiles: Optional[List[DataFile]] = None):
-        self.datafiles = list(datafiles) if datafiles is not None else []
 
-    def add_datafiles(self, datafiles: List[DataFile]):
+class DataDirectory:
+    """An ordered collection of :class:`DataFile` objects (a time series)."""
+
+    def __init__(self, datafiles: Sequence[DataFile] | None = None) -> None:
+        self.datafiles: list[DataFile] = list(datafiles) if datafiles is not None else []
+
+    def add_datafiles(self, datafiles: Sequence[DataFile]) -> None:
         self.datafiles.extend(datafiles)
 
-    def sort_by_time(self):
+    def sort_by_time(self) -> None:
         self.datafiles.sort(key=lambda x: x.time if x.time else datetime.min)
 
-    def as_arrays(self):
+    def as_arrays(self) -> dict[str, list]:
+        """Return profiles as parallel lists: ``{"q": [...], "I": [...], "times": [...]}``."""
         return {
-            'q': [df.q for df in self.datafiles],
-            'I': [df.I for df in self.datafiles],
-            'times': [df.time for df in self.datafiles]
+            "q": [df.q for df in self.datafiles],
+            "I": [df.I for df in self.datafiles],
+            "times": [df.time for df in self.datafiles],
         }
-    
+
+    def __len__(self) -> int:
+        return len(self.datafiles)
+
+
+#: Backwards-compatible alias for the historical (misspelled) class name.
+DataDiretory = DataDirectory
+
+
 class DataModelsMixin:
-    def add_datadirectories(self, key, datafiles=None):
+    """Pipeline mixin managing named :class:`DataDirectory` collections."""
+
+    def add_datadirectories(self, key: str, datafiles: Sequence[DataFile] | None = None) -> None:
         if key in self._datadirectories:
-            print(f"Updating data directory for key: {key}")
-        self._datadirectories[key] = DataDiretory(datafiles)
-
-    def add_data(self, paths: List[Path], flux_file: Optional[Path] = None):
-        """Add data files to the input directory from given paths
-        flux = 0 is replaced with flux = 1.0 for normalization
-        """
-
-        new_flux_data = {}
-        if not flux_file or not flux_file.exists():
-            print(f"Flux file not found: {flux_file}")
-            return
-        try:
-            print("Loading flux data...")
-            with open(flux_file, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    if not line or line.startswith('#'):
-                        continue
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        filename = parts[0]
-                        flux_value = float(parts[1])
-                        new_flux_data[filename] = flux_value if flux_value != 0.0 else 1.0
-            
-            print(f"-> Loaded flux data for {len(new_flux_data)} files")
-        except Exception as e:
-            print(f"-> Error loading flux data: {e}")
-        
-        for p in paths:
-            filename = p.name
-            if filename in new_flux_data:
-                self.flux_data[filename] = new_flux_data[filename]
-            else:
-                print(f"  ⚠ Warning: No flux data for file {filename}, setting flux=1.0")
-                self.flux_data[filename] = 1.0
-
-        _ = self.integrate_2d_to_1d(paths) 
+            logger.info("Updating data directory for key: %s", key)
+        self._datadirectories[key] = DataDirectory(datafiles)

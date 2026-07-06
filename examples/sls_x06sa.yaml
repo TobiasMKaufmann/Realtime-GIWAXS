@@ -1,0 +1,38 @@
+# Example BeamlineConfig for SLS X06SA (PILATUS 6M, Dectris CBF mini-header).
+# Load with: BeamlineConfig.from_file("examples/sls_x06sa.yaml")
+name: sls_x06sa
+description: SLS X06SA PILATUS 6M, Dectris CBF mini-header
+
+# File discovery
+file_glob: "*.cbf"
+frame_number_regex: '_(\d+)(?:_[A-Za-z]+)?(?:\.[A-Za-z0-9]+)?$'
+
+# Header metadata extraction (Dectris CBF mini-header)
+header_key: _array_data.header_contents
+timestamp_regex: '(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+)'
+exposure_regex: 'Exposure_time\s+([\d.eE+-]+)\s*s'
+polarization_regex: 'Polarization\s+([\d.eE+-]+)'
+default_exposure: 1.0
+default_polarization: 0.99
+
+# Normalisation: divide by exposure and by external monitor flux
+normalize_by_exposure: true
+normalize_by_flux: true
+flux_source: file   # external monitor file keyed by filename
+
+# Azimuthal integration
+n_points: 1500
+n_azim: 360
+q_unit: q_A^-1
+integration_method: bbox
+
+# Baseline (ALS)
+als_lam: 100000.0
+als_p: 0.001
+als_niter: 10
+
+# Anisotropy sectors (azimuthal angle chi, degrees)
+sectors:
+  - {name: vertical,   chi_min: -20.0, chi_max: 20.0}
+  - {name: horizontal, chi_min: 70.0,  chi_max: 110.0}
+  - {name: full,       chi_min: -180.0, chi_max: 180.0}
